@@ -14,7 +14,7 @@
 </style>
 </head>
 <body><main>
-<div class="top"><div class="brand">Random Challenge</div><div class="tag">iPhone webapp</div></div>
+<div class="top"><div class="brand">Random Challenge</div><div class="tag">VERSIE 3.0 · AUDIOFIX</div></div>
 <section id="setup"><h1>Wie durft de<br>challenge aan?</h1><p class="sub">Stel spelers en tijden in.<br>De app kiest telkens willekeurig een nieuwe uitdaging.</p>
 <div class="panel"><h2>Spelinstellingen</h2><label>Spelers (één per regel)</label><textarea id="players" placeholder="Nick&#10;Sarah&#10;Alex"></textarea><label>Mogelijke tijden in seconden</label><input id="times" value="60, 90, 120, 150">
 <h2 class="sectiontitle">Eindstrijd</h2><div class="toggleline"><div class="toggletext"><strong>Eindstrijd inschakelen</strong><small>De app kiest wanneer de finale begint.</small></div><input id="finalEnabled" class="switch" type="checkbox" checked></div><div class="row"><div><label>Minimum kaarten</label><input id="minCards" type="number" min="1" value="3"></div><div><label>Maximum kaarten</label><input id="maxCards" type="number" min="1" value="8"></div></div>
@@ -40,7 +40,20 @@ async function unlockAudio(){
   // Op recente WebKit-versies bestaat AudioSession API. Alleen gebruiken als beschikbaar.
   if(navigator.audioSession && 'type' in navigator.audioSession){try{navigator.audioSession.type='playback'}catch(e){}}
   const AudioContextClass=window.AudioContext||window.webkitAudioContext;
-  if(AudioContextClass){if(!ctx)ctx=new AudioContextClass();if(ctx.state!=='running')await ctx.resume();return ctx.state==='running'}
+  if(AudioContextClass){
+   // iOS kan een bestaande context na spraak/audio-interruptie in 'interrupted'
+   // laten staan. Maak dan bij de volgende echte tik een verse context.
+   if(!ctx||ctx.state==='closed'||ctx.state==='interrupted'){
+    const previous=ctx;
+    ctx=new AudioContextClass();
+    ctx.onstatechange=()=>console.log('AudioContext status:',ctx.state);
+    if(previous&&previous.state!=='closed'){try{previous.close()}catch(e){}}
+   }
+   if(ctx.state!=='running'){
+    try{await ctx.resume()}catch(e){console.warn('AudioContext resume mislukt',e)}
+   }
+   return ctx.state==='running';
+  }
  }catch(e){console.warn('Audio initialisatie mislukt',e)}
  return false;
 }
@@ -49,8 +62,23 @@ function beep(f,d,v){
  try{const now=ctx.currentTime,o=ctx.createOscillator(),g=ctx.createGain();o.type='sine';o.frequency.setValueAtTime(f,now);g.gain.setValueAtTime(Math.max(.0001,v*volume),now);g.gain.exponentialRampToValueAtTime(.0001,now+Math.max(.06,d));o.connect(g);g.connect(ctx.destination);o.start(now);o.stop(now+d+.02);return true}catch(e){console.warn('Pieptoon mislukt',e);return false}
 }
 function speak(text){
- if(!voice||!window.speechSynthesis)return;
- try{window.speechSynthesis.cancel();window.speechSynthesis.resume();const u=new SpeechSynthesisUtterance(text);u.lang='nl-BE';u.rate=rate;u.volume=1;u.pitch=1;window.speechSynthesis.speak(u)}catch(e){console.warn('Spraak mislukt',e)}
+ if(!voice||!window.speechSynthesis)return false;
+ try{
+  // Belangrijk voor iOS: roep speak() synchroon aan vanuit de tik van de gebruiker.
+  // Geen await/resume van AudioContext vóór deze aanroep.
+  const synth=window.speechSynthesis;
+  if(synth.speaking||synth.pending)synth.cancel();
+  const u=new SpeechSynthesisUtterance(text);
+  const voices=synth.getVoices?synth.getVoices():[];
+  const dutch=voices.find(v=>/^nl(-BE)?$/i.test(v.lang))||voices.find(v=>/^nl/i.test(v.lang));
+  if(dutch){u.voice=dutch;u.lang=dutch.lang}else{u.lang='nl-NL'}
+  u.rate=rate;u.volume=1;u.pitch=1;
+  u.onstart=()=>console.log('Spraak gestart',u.lang,dutch&&dutch.name);
+  u.onend=()=>console.log('Spraak beëindigd');
+  u.onerror=e=>console.warn('Spraakfout',e.error||e);
+  synth.speak(u);
+  return true;
+ }catch(e){console.warn('Spraak mislukt',e);return false}
 }
 function announceCard(){if(!voice)return;const text=(finalMode?'Finale is bezig. ':'')+'Speler is '+player+'. '+duration+' seconden.';speak(text)}
 function stopAlarm(){if(alarm){clearInterval(alarm);alarm=null}$('stopAlarm').classList.add('hidden')}
@@ -61,12 +89,12 @@ function draw(){stopAlarm();if(autoJob){clearTimeout(autoJob);autoJob=null}const
 function start(){if(!player||winner)return;stopAlarm();finished=false;running=true;deadline=Date.now()+remaining*1000;render();if(ticker)clearInterval(ticker);ticker=setInterval(tick,200)}
 function tick(){if(!running)return;remaining=Math.max(0,(deadline-Date.now())/1000);if(remaining<=0){remaining=0;running=false;finished=true;render();alarmSound();if(auto&&!winner)autoJob=setTimeout(()=>{stopAlarm();draw();start()},1900)}else render()}
 $('testBeep').onclick=async()=>{volume=+$('soundVol').value/100;await unlockAudio();const ok=beep(600,.35,.8);if(!ok)toast('AudioContext is niet actief. Tik opnieuw op TEST PIEPTOON.');else toast('Gewone pieptoon afgespeeld.')};
-$('testFinalBeep').onclick=async()=>{volume=+$('soundVol').value/100;await unlockAudio();beep(880,.22,.8);setTimeout(()=>beep(1175,.25,.8),280);toast('Finalesignaal afgespeeld.')};
-$('testVoice').onclick=async()=>{rate=+$('voiceRate').value/10;await unlockAudio();if(!('speechSynthesis'in window)){toast('Spraak wordt niet ondersteund door deze browser.');return}const oldVoice=voice;voice=true;speak('Dit is een test van de stem. Speler is Nick. Dertig seconden.');voice=oldVoice};
-$('testAll').onclick=async()=>{volume=+$('soundVol').value/100;rate=+$('voiceRate').value/10;await unlockAudio();beep(600,.3,.8);setTimeout(()=>{beep(880,.2,.8);setTimeout(()=>beep(1175,.2,.8),260)},450);setTimeout(()=>{const oldVoice=voice;voice=true;speak('Dit is de volledige audiotest.');voice=oldVoice},1050)};
-$('startGame').onclick=async()=>{players=$('players').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean);times=$('times').value.split(/[,\s;]+/).map(Number).filter(x=>Number.isFinite(x)&&x>0&&x<=3600);if(!players.length)return toast('Vul minstens één speler in.');if(!times.length)return toast('Vul minstens één geldige tijd in.');const mn=Math.max(1,parseInt($('minCards').value)||1),mx=Math.max(1,parseInt($('maxCards').value)||1);if(mn>mx)return toast('Minimum moet kleiner dan of gelijk aan maximum zijn.');target=$('finalEnabled').checked?Math.floor(Math.random()*(mx-mn+1))+mn:0;draws=0;finalMode=false;winner=false;auto=$('auto').checked;voice=$('voice').checked;sound=$('sound').checked;volume=+$('soundVol').value/100;rate=+$('voiceRate').value/10;await unlockAudio();saveSettings();$('setup').classList.add('hidden');$('game').classList.remove('hidden');draw()};
+$('testFinalBeep').onclick=async()=>{volume=+$('soundVol').value/100;const ok=await unlockAudio();if(!ok){toast('AudioContext niet actief. Tik opnieuw om audio te activeren.');return}beep(880,.22,.8);setTimeout(()=>beep(1175,.25,.8),280);toast('Finalesignaal afgespeeld.')};
+$('testVoice').onclick=()=>{rate=+$('voiceRate').value/10;if(!('speechSynthesis'in window)){toast('Spraak wordt niet ondersteund door deze browser.');return}const oldVoice=voice;voice=true;const ok=speak('Dit is een test van de stem. Speler is Nick. Dertig seconden.');voice=oldVoice;if(!ok)toast('De spraakfunctie kon niet gestart worden.');};
+$('testAll').onclick=()=>{volume=+$('soundVol').value/100;rate=+$('voiceRate').value/10;unlockAudio().then(ok=>{if(!ok){toast('AudioContext niet actief.');return}beep(600,.3,.8);setTimeout(()=>{beep(880,.2,.8);setTimeout(()=>beep(1175,.2,.8),260)},450);setTimeout(()=>{const oldVoice=voice;voice=true;speak('Dit is de volledige audiotest.');voice=oldVoice},1050)});};
+$('startGame').onclick=()=>{players=$('players').value.split(/[\n,;]+/).map(x=>x.trim()).filter(Boolean);times=$('times').value.split(/[,\s;]+/).map(Number).filter(x=>Number.isFinite(x)&&x>0&&x<=3600);if(!players.length)return toast('Vul minstens één speler in.');if(!times.length)return toast('Vul minstens één geldige tijd in.');const mn=Math.max(1,parseInt($('minCards').value)||1),mx=Math.max(1,parseInt($('maxCards').value)||1);if(mn>mx)return toast('Minimum moet kleiner dan of gelijk aan maximum zijn.');target=$('finalEnabled').checked?Math.floor(Math.random()*(mx-mn+1))+mn:0;draws=0;finalMode=false;winner=false;auto=$('auto').checked;voice=$('voice').checked;sound=$('sound').checked;volume=+$('soundVol').value/100;rate=+$('voiceRate').value/10;unlockAudio();saveSettings();$('setup').classList.add('hidden');$('game').classList.remove('hidden');draw()};
 $('startPause').onclick=async()=>{await unlockAudio();if(running){remaining=Math.max(0,(deadline-Date.now())/1000);running=false;render()}else if(!finished)start()};
-$('nextCard').onclick=async()=>{if(!running&&!winner){await unlockAudio();draw()}};
+$('nextCard').onclick=()=>{if(!running&&!winner){unlockAudio();draw()}};
 $('stopAlarm').onclick=()=>{stopAlarm();toast('Geluid gestopt.')};
 $('declareWinner').onclick=()=>{if(!finalMode||!player)return;stopAlarm();running=false;winner=true;finished=true;render()};
 $('backSetup').onclick=()=>{running=false;stopAlarm();if(autoJob)clearTimeout(autoJob);if(ticker)clearInterval(ticker);$('game').classList.add('hidden');$('setup').classList.remove('hidden')};
